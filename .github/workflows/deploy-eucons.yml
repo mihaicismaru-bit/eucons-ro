@@ -1,0 +1,85 @@
+name: EUCONS Production Deploy
+
+on:
+  push:
+    branches: [main]
+    paths:
+      - '.github/workflows/deploy-eucons.yml'
+      - 'README.md'
+  workflow_dispatch:
+
+permissions:
+  contents: read
+  pages: write
+  id-token: write
+
+concurrency:
+  group: eucons-production-pages
+  cancel-in-progress: false
+
+jobs:
+  build-and-deploy:
+    environment:
+      name: github-pages
+      url: ${{ steps.deployment.outputs.page_url }}
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout canonical CIVORA source
+        uses: actions/checkout@v7
+        with:
+          repository: mihaicismaru-bit/civora
+          ref: main
+          path: source
+
+      - name: Setup Python
+        uses: actions/setup-python@v6
+        with:
+          python-version: '3.12'
+
+      - name: Require canonical E28 closure
+        working-directory: source
+        run: |
+          python eucons/validation/validate_closed_dev.py
+          python eucons/validation/test_closed_dev_fail_closed.py
+          python - <<'PY'
+          import json
+          from pathlib import Path
+          cp=json.loads(Path('eucons/ops/checkpoint.json').read_text(encoding='utf-8'))
+          assert cp['development_state'] == 'BLOCKED_EXTERNAL_ONLY', cp
+          assert cp['current_phase'] == 'E29', cp
+          assert cp['completed_phases'][-1] == 'E28', cp
+          PY
+
+      - name: Build production-ready EUCONS artifact
+        working-directory: source
+        run: |
+          python eucons/deployment/build_production_ready.py --target "$GITHUB_WORKSPACE/_site"
+
+      - name: Verify deploy artifact
+        run: |
+          python - <<'PY'
+          from pathlib import Path
+          root=Path('_site')
+          pages=list(root.rglob('index.html'))
+          assert len(pages) == 26, len(pages)
+          for required in ['robots.txt','sitemap.xml','assets/eucons.css','assets/forms.js']:
+              assert (root/required).is_file(), required
+          robots=(root/'robots.txt').read_text(encoding='utf-8')
+          assert 'Disallow: /' not in robots, robots
+          home=(root/'index.html').read_text(encoding='utf-8')
+          assert 'index,follow,max-image-preview:large' in home
+          assert 'https://eucons.ro/' in home
+          PY
+          git -C source rev-parse HEAD > _site/source-civora-sha.txt
+
+      - name: Configure Pages metadata
+        uses: actions/configure-pages@v5
+
+      - name: Upload Pages artifact
+        uses: actions/upload-pages-artifact@v4
+        with:
+          path: _site
+
+      - name: Deploy to GitHub Pages
+        id: deployment
+        uses: actions/deploy-pages@v4
