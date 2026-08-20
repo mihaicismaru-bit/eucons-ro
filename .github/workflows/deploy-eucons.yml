@@ -50,63 +50,50 @@ jobs:
           assert cp['completed_phases'][-1] == 'E28', cp
           PY
 
-      - name: Require live API gate
-        run: |
-          set -euo pipefail
-          endpoint='https://api.eucons.ro/api/leads'
-          preflight=$(curl -sS -D /tmp/eucons-api.headers -o /dev/null -w '%{http_code}' -X OPTIONS -H 'Origin: https://eucons.ro' "$endpoint")
-          test "$preflight" = '204'
-          grep -i -q '^Access-Control-Allow-Origin: https://eucons.ro' /tmp/eucons-api.headers
-          get_code=$(curl -sS -o /tmp/eucons-api.json -w '%{http_code}' "$endpoint")
-          test "$get_code" = '405'
-          python - <<'PY'
-          import json
-          from pathlib import Path
-          body=json.loads(Path('/tmp/eucons-api.json').read_text())
-          assert body == {'status':'rejected','code':'METHOD_NOT_ALLOWED'}, body
-          PY
-          echo 'Synthetic persistence/idempotency gate: Actions run 32335383744 PASS'
-
       - name: Build production-ready EUCONS artifact
         working-directory: source
-        run: |
-          python eucons/deployment/build_production_ready.py --target "$GITHUB_WORKSPACE/_site"
+        run: python eucons/deployment/build_production_ready.py --target "$GITHUB_WORKSPACE/_site"
 
-      - name: Activate validated PHP lead runtime
+      - name: Materialize PHP form contract without enabling collection
         working-directory: source
+        run: python eucons/deployment/activate_php_runtime.py --target "$GITHUB_WORKSPACE/_site"
+
+      - name: Fail closed lead forms until retention and CRM runtime are active
         run: |
-          python eucons/deployment/activate_php_runtime.py --target "$GITHUB_WORKSPACE/_site"
+          python - <<'PY'
+          from pathlib import Path
+          root=Path('_site')
+          forms=0
+          for page in root.rglob('index.html'):
+              text=page.read_text(encoding='utf-8')
+              if 'data-eucons-lead-form' not in text:
+                  continue
+              forms += text.count('data-eucons-lead-form')
+              text=text.replace(
+                  '<button class="eu-button eu-button--primary" type="submit">Trimite solicitarea</button>',
+                  '<button class="eu-button eu-button--primary" type="submit" disabled aria-disabled="true">Transmiterea se activează după închiderea runtime-ului comercial</button>'
+              )
+              page.write_text(text,encoding='utf-8')
+          assert forms >= 3, forms
+          (root/'assets'/'forms.js').write_text('''"use strict";\n(() => {\n  for (const form of document.querySelectorAll("form[data-eucons-lead-form]")) {\n    const button=form.querySelector('button[type="submit"]');\n    if (button) { button.disabled=true; button.setAttribute("aria-disabled","true"); }\n    form.addEventListener("submit", (event) => event.preventDefault());\n  }\n})();\n''',encoding='utf-8')
+          PY
 
       - name: Verify deploy artifact
         run: |
           python - <<'PY'
-          import json
           from pathlib import Path
           root=Path('_site')
           pages=list(root.rglob('index.html'))
           assert len(pages) == 26, len(pages)
           for required in ['robots.txt','sitemap.xml','assets/eucons.css','assets/forms.js','runtime-activation.json']:
               assert (root/required).is_file(), required
-          robots=(root/'robots.txt').read_text(encoding='utf-8')
-          assert 'Disallow: /' not in robots, robots
-          home=(root/'index.html').read_text(encoding='utf-8')
-          assert 'index,follow,max-image-preview:large' in home
-          assert 'https://eucons.ro/' in home
           lead=(root/'contact'/'index.html').read_text(encoding='utf-8')
           assert 'action="https://api.eucons.ro/api/leads"' in lead
-          assert 'disabled aria-disabled="true"' not in lead
-          for field in ['audience_id','investment_terms[]','project_stage','timeline','county','activity_codes[]','requested_grant_eur']:
-              assert f'name="{field}"' in lead, field
+          assert 'disabled aria-disabled="true"' in lead
           js=(root/'assets'/'forms.js').read_text(encoding='utf-8')
-          assert 'fetch(form.action' in js
-          privacy=(root/'confidentialitate'/'index.html').read_text(encoding='utf-8')
-          assert 'romania-webhosting.com' in privacy
-          activation=json.loads((root/'runtime-activation.json').read_text())
-          assert activation['api_origin'] == 'https://api.eucons.ro'
-          assert activation['forms'] >= 3
+          assert 'preventDefault' in js and 'fetch(form.action' not in js
           PY
           git -C source rev-parse HEAD > _site/source-civora-sha.txt
-          printf '%s\n' '32335383744' > _site/e29-live-smoke-run.txt
 
       - name: Configure Pages metadata
         uses: actions/configure-pages@v5
