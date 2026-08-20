@@ -55,6 +55,26 @@ jobs:
         run: |
           python eucons/deployment/build_production_ready.py --target "$GITHUB_WORKSPACE/_site"
 
+      - name: Fail closed lead forms until API activation
+        run: |
+          python - <<'PY'
+          from pathlib import Path
+          root=Path('_site')
+          forms=0
+          old='<button class="eu-button eu-button--primary" type="submit">Trimite solicitarea</button>'
+          new='<button class="eu-button eu-button--primary" type="submit" disabled aria-disabled="true">Transmiterea se activează în curând</button>'
+          for page in root.rglob('index.html'):
+              text=page.read_text(encoding='utf-8')
+              if 'data-eucons-lead-form' not in text:
+                  continue
+              forms += text.count('data-eucons-lead-form')
+              if old not in text:
+                  raise SystemExit(f'lead submit marker drift: {page}')
+              page.write_text(text.replace(old,new),encoding='utf-8')
+          assert forms >= 3, forms
+          (root/'assets'/'forms.js').write_text('''"use strict";\n(() => {\n  for (const form of document.querySelectorAll("form[data-eucons-lead-form]")) {\n    const button = form.querySelector('button[type="submit"]');\n    if (button) { button.disabled = true; button.setAttribute("aria-disabled", "true"); }\n    form.addEventListener("submit", (event) => { event.preventDefault(); });\n  }\n})();\n''',encoding='utf-8')
+          PY
+
       - name: Verify deploy artifact
         run: |
           python - <<'PY'
@@ -69,6 +89,8 @@ jobs:
           home=(root/'index.html').read_text(encoding='utf-8')
           assert 'index,follow,max-image-preview:large' in home
           assert 'https://eucons.ro/' in home
+          lead=(root/'contact'/'index.html').read_text(encoding='utf-8')
+          assert 'disabled aria-disabled="true"' in lead
           PY
           git -C source rev-parse HEAD > _site/source-civora-sha.txt
 
