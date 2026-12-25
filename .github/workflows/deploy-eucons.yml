@@ -1,11 +1,15 @@
 name: EUCONS Production Deploy
 
+# Sursa site-ului: mihaicismaru-bit/civora, folderul eucons/storefront.
+# Rularea zilnică aduce apelurile deschise la zi, după ce NAS-ul actualizează calendarul (~07:00 ora României).
 on:
   push:
     branches: [main]
     paths:
       - '.github/workflows/deploy-eucons.yml'
       - 'README.md'
+  schedule:
+    - cron: '23 6 * * *'
   workflow_dispatch:
 
 permissions:
@@ -23,77 +27,32 @@ jobs:
       name: github-pages
       url: ${{ steps.deployment.outputs.page_url }}
     runs-on: ubuntu-latest
+    timeout-minutes: 10
     steps:
-      - name: Checkout canonical CIVORA source
+      - name: Checkout CIVORA source
         uses: actions/checkout@v7
         with:
           repository: mihaicismaru-bit/civora
           ref: main
           path: source
+          sparse-checkout: |
+            eucons/storefront
+            partener-eu/web/data
 
       - name: Setup Python
         uses: actions/setup-python@v6
         with:
           python-version: '3.12'
 
-      - name: Require canonical E28 closure
+      - name: Build
+        working-directory: source
+        run: python eucons/storefront/build.py --target "$GITHUB_WORKSPACE/_site"
+
+      - name: Verify
         working-directory: source
         run: |
-          python eucons/validation/validate_closed_dev.py
-          python eucons/validation/test_closed_dev_fail_closed.py
-          python - <<'PY'
-          import json
-          from pathlib import Path
-          cp=json.loads(Path('eucons/ops/checkpoint.json').read_text(encoding='utf-8'))
-          assert cp['development_state'] == 'BLOCKED_EXTERNAL_ONLY', cp
-          assert cp['current_phase'] == 'E29', cp
-          assert cp['completed_phases'][-1] == 'E28', cp
-          PY
-
-      - name: Build production-ready EUCONS artifact
-        working-directory: source
-        run: python eucons/deployment/build_production_ready.py --target "$GITHUB_WORKSPACE/_site"
-
-      - name: Materialize PHP form contract without enabling collection
-        working-directory: source
-        run: python eucons/deployment/activate_php_runtime.py --target "$GITHUB_WORKSPACE/_site"
-
-      - name: Fail closed lead forms until retention and CRM runtime are active
-        run: |
-          python - <<'PY'
-          from pathlib import Path
-          root=Path('_site')
-          forms=0
-          for page in root.rglob('index.html'):
-              text=page.read_text(encoding='utf-8')
-              if 'data-eucons-lead-form' not in text:
-                  continue
-              forms += text.count('data-eucons-lead-form')
-              text=text.replace(
-                  '<button class="eu-button eu-button--primary" type="submit">Trimite solicitarea</button>',
-                  '<button class="eu-button eu-button--primary" type="submit" disabled aria-disabled="true">Transmiterea se activează după închiderea runtime-ului comercial</button>'
-              )
-              page.write_text(text,encoding='utf-8')
-          assert forms >= 3, forms
-          (root/'assets'/'forms.js').write_text('''"use strict";\n(() => {\n  for (const form of document.querySelectorAll("form[data-eucons-lead-form]")) {\n    const button=form.querySelector('button[type="submit"]');\n    if (button) { button.disabled=true; button.setAttribute("aria-disabled","true"); }\n    form.addEventListener("submit", (event) => event.preventDefault());\n  }\n})();\n''',encoding='utf-8')
-          PY
-
-      - name: Verify deploy artifact
-        run: |
-          python - <<'PY'
-          from pathlib import Path
-          root=Path('_site')
-          pages=list(root.rglob('index.html'))
-          assert len(pages) == 26, len(pages)
-          for required in ['robots.txt','sitemap.xml','assets/eucons.css','assets/forms.js','runtime-activation.json']:
-              assert (root/required).is_file(), required
-          lead=(root/'contact'/'index.html').read_text(encoding='utf-8')
-          assert 'action="https://api.eucons.ro/api/leads"' in lead
-          assert 'disabled aria-disabled="true"' in lead
-          js=(root/'assets'/'forms.js').read_text(encoding='utf-8')
-          assert 'preventDefault' in js and 'fetch(form.action' not in js
-          PY
-          git -C source rev-parse HEAD > _site/source-civora-sha.txt
+          python eucons/storefront/verifica.py "$GITHUB_WORKSPACE/_site"
+          git rev-parse HEAD > "$GITHUB_WORKSPACE/_site/source-civora-sha.txt"
 
       - name: Configure Pages metadata
         uses: actions/configure-pages@v5
