@@ -1,8 +1,6 @@
 # eucons-ro
 
-EUCONS production deployment surface.
+Publică eucons.ro pe GitHub Pages, zilnic și la fiecare modificare a workflow-ului.
 
-Canonical source: `mihaicismaru-bit/civora/eucons`.
-This repository contains no editable business content; GitHub Actions rebuilds and deploys only from the validated canonical CIVORA state.
-
-Pages deployment trigger: 2026-08-19T18:24Z.
+Sursa site-ului este `mihaicismaru-bit/civora`, folderul `eucons/storefront`. Aici nu se editează conținut.
+Pentru publicare imediată: Actions → EUCONS Production Deploy → Run workflow.
