@@ -1,7 +1,8 @@
 name: EUCONS Production Deploy
 
 # Sursa site-ului: mihaicismaru-bit/civora, folderul eucons/storefront.
-# Rularea zilnică aduce apelurile deschise la zi, după ce NAS-ul actualizează calendarul (~07:00 ora României).
+# NAS-ul actualizează calendarul la ~07:00, ora României. GitHub poate întârzia sau sări peste o rulare
+# programată, de aceea sunt trei pe zi.
 on:
   push:
     branches: [main]
@@ -9,10 +10,13 @@ on:
       - '.github/workflows/deploy-eucons.yml'
       - 'README.md'
   schedule:
-    - cron: '23 6 * * *'
+    - cron: '17 5 * * *'
+    - cron: '23 9 * * *'
+    - cron: '41 14 * * *'
   workflow_dispatch:
 
 permissions:
+  actions: write
   contents: read
   pages: write
   id-token: write
@@ -25,7 +29,7 @@ jobs:
   build-and-deploy:
     environment:
       name: github-pages
-      url: ${{ steps.deployment.outputs.page_url }}
+      url: ${{ steps.prima.outputs.page_url || steps.adoua.outputs.page_url }}
     runs-on: ubuntu-latest
     timeout-minutes: 10
     steps:
@@ -62,6 +66,37 @@ jobs:
         with:
           path: _site
 
+      # Uneori fișierul abia încărcat nu este găsit imediat: încă o încercare, după 30 de secunde.
       - name: Deploy to GitHub Pages
-        id: deployment
+        id: prima
+        continue-on-error: true
         uses: actions/deploy-pages@v4
+
+      - name: Wait before retry
+        if: steps.prima.outcome == 'failure'
+        run: sleep 30
+
+      - name: Deploy to GitHub Pages (retry)
+        id: adoua
+        if: steps.prima.outcome == 'failure'
+        uses: actions/deploy-pages@v4
+
+      # GitHub oprește rulările programate după 60 de zile fără activitate în repo; reactivarea le ține pornite.
+      - name: Keep schedule enabled
+        if: github.event_name != 'push'
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: gh api -X PUT "repos/$GITHUB_REPOSITORY/actions/workflows/deploy-eucons.yml/enable"
+
+      # Site-ul rămâne publicat, dar rularea pică și GitHub trimite email dacă sursa s-a oprit.
+      - name: Check data freshness
+        working-directory: source
+        run: |
+          python - <<'PY'
+          import datetime as dt, json
+          data = json.load(open("partener-eu/web/data/apeluri.json", encoding="utf-8"))["generatedAt"]
+          zile = (dt.date.today() - dt.date.fromisoformat(data)).days
+          print(f"Apelurile sunt din {data}, acum {zile} zile")
+          if zile > 3:
+              raise SystemExit("Calendarul nu s-a mai actualizat: verifică NAS-ul.")
+          PY
